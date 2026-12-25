@@ -5,7 +5,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Creates one merged clangd compilation database for a workspace of CMake projects'
 arch=('any')
-license=('custom')
+license=('AGPL3')
 depends=('python' 'cmake' 'clang')
 optdepends=('ninja: faster configure steps')
 
