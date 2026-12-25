@@ -1,0 +1,21 @@
+# Build output and generated media (minervarr upgrade 2026-12-19)
+build/
+build-*/
+dist/
+out/
+work/
+*.iso
+*.sfs
+media/
+renders/
+.venv/
+__pycache__/
+*.py[cod]
+.cache/
+local.properties
+.gradle/
+*.apk
+*.aab
+packaging/arch/pkg/
+packaging/arch/src/
+*.pkg.tar.zst

@@ -1,0 +1,177 @@
+"""Manifest, freshness checks and workspace locking."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+from . import __version__, util
+from .discovery import Discovery, Project
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
+
+
+class Lock:
+    def __init__(self, path: Path, timeout: float = 30.0):
+        self.path = path
+        self.timeout = timeout
+        self._handle = None
+
+    def __enter__(self) -> "Lock":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._handle = open(self.path, "a+")
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                elif msvcrt is not None:  # pragma: no cover - Windows
+                    self._handle.seek(0)
+                    msvcrt.locking(self._handle.fileno(), msvcrt.LK_NBLCK, 1)
+                return self
+            except OSError:
+                if time.monotonic() >= deadline:
+                    self._handle.close()
+                    self._handle = None
+                    raise TimeoutError(f"another clangd-ready process holds {self.path}")
+                time.sleep(0.1)
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._handle is None:
+            return
+        try:
+            if fcntl is not None:
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:  # pragma: no cover - Windows
+                self._handle.seek(0)
+                msvcrt.locking(self._handle.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            self._handle.close()
+            self._handle = None
+
+
+def _entry(path: Path) -> list[Any]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return [os.fspath(path), 0, 0]
+    return [os.fspath(path), stat.st_mtime, stat.st_size]
+
+
+def collect_inputs(discovery: Discovery) -> list[list[Any]]:
+    seen: set[Path] = set()
+    result: list[list[Any]] = []
+    for project in discovery.projects:
+        candidates = [project.root / "CMakeLists.txt"]
+        if project.cmake_root is not None:
+            candidates.append(project.cmake_root / "CMakeLists.txt")
+        cmake_dir = project.root / "cmake"
+        if cmake_dir.is_dir():
+            candidates.extend(sorted(cmake_dir.glob("*.cmake")))
+        for build in project.build_dirs:
+            candidates.append(build.path / "CMakeCache.txt")
+            candidates.append(build.path / "build.ninja")
+        for path in candidates:
+            resolved = path.resolve()
+            if resolved in seen or not path.exists():
+                continue
+            seen.add(resolved)
+            result.append(_entry(path))
+    for build in discovery.external_builds:
+        for path in [build.path / "CMakeCache.txt", build.path / "build.ninja"]:
+            resolved = path.resolve()
+            if resolved in seen or not path.exists():
+                continue
+            seen.add(resolved)
+            result.append(_entry(path))
+    result.sort(key=lambda item: item[0])
+    return result
+
+
+def manifest_path(cache_dir: Path) -> Path:
+    return cache_dir / "manifest.json"
+
+
+def read_manifest(cache_dir: Path) -> dict[str, Any] | None:
+    path = manifest_path(cache_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = util.read_json(path)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_manifest(cache_dir: Path, data: dict[str, Any]) -> None:
+    util.atomic_write_json(manifest_path(cache_dir), data)
+
+
+def is_current(manifest: dict[str, Any] | None, workspace: Path, cache_dir: Path) -> tuple[bool, str]:
+    if manifest is None:
+        return False, "no manifest"
+    if not manifest.get("complete", True):
+        return False, "last run had failed projects"
+    if manifest.get("tool_version") != __version__:
+        return False, "tool version changed"
+    if Path(str(manifest.get("workspace", ""))).resolve() != workspace.resolve():
+        return False, "workspace changed"
+    database = cache_dir / "merged" / "compile_commands.json"
+    if not database.is_file():
+        return False, "merged database missing"
+    expected_sha = manifest.get("database_sha256")
+    if expected_sha and util.sha256_file(database) != expected_sha:
+        return False, "merged database changed on disk"
+    clangd_file = workspace / ".clangd"
+    if not clangd_file.is_file():
+        return False, ".clangd missing"
+    try:
+        clangd_text = clangd_file.read_text(encoding="utf-8")
+    except OSError:
+        return False, ".clangd unreadable"
+    if not ("Generated by clangd-ready" in clangd_text or "Generated by bdc" in clangd_text):
+        return False, ".clangd was not generated by clangd-ready"
+    for path, mtime, size in manifest.get("inputs", []):
+        current = Path(path)
+        if not current.exists():
+            return False, f"input disappeared: {path}"
+        stat = current.stat()
+        if stat.st_mtime != mtime or stat.st_size != size:
+            return False, f"input changed: {path}"
+    return True, "up to date"
+
+
+def project_manifest(projects: list[Project]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for project in projects:
+        primary = project.primary
+        rows.append(
+            {
+                "root": os.fspath(project.root),
+                "kind": project.kind,
+                "configure_root": os.fspath(project.configure_root),
+                "build_dirs": [
+                    {
+                        "path": os.fspath(build.path),
+                        "valid": build.valid,
+                        "build_type": build.build_type,
+                        "has_db": build.has_db,
+                        "tracked_build": build.tracked_build,
+                    }
+                    for build in project.build_dirs
+                ],
+                "primary": os.fspath(primary.path) if primary else None,
+                "notes": project.notes,
+            }
+        )
+    return rows
