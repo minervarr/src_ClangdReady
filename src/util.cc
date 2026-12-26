@@ -454,6 +454,16 @@ std::string sha256_file(const std::string& path) {
 
 static std::mutex g_print_mutex;
 
+double configure_timeout_seconds() {
+  const char* v = std::getenv("CLANGD_READY_CONFIGURE_TIMEOUT");
+  if (v && *v) {
+    char* end = nullptr;
+    double d = std::strtod(v, &end);
+    if (end != v && d >= 0) return d;
+  }
+  return 300.0;
+}
+
 CommandResult run(const std::vector<std::string>& args, const std::string& cwd_dir, bool dry_run, bool verbose,
                   double timeout_seconds) {
   CommandResult res;

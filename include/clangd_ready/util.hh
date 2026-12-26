@@ -68,6 +68,10 @@ std::string sha256_file(const std::string& path);
 // ---- processes
 CommandResult run(const std::vector<std::string>& args, const std::string& cwd = "", bool dry_run = false,
                   bool verbose = false, double timeout_seconds = 0 /* 0 = none */);
+
+// Seconds a single cmake configure may run before it is killed and the project counts as a failed
+// configure. 300 by default; CLANGD_READY_CONFIGURE_TIMEOUT overrides it (0 disables the limit).
+double configure_timeout_seconds();
 std::optional<std::string> which(const std::string& program);
 
 // ---- git (through the git executable, like the original)

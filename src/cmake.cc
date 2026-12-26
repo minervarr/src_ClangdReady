@@ -28,7 +28,7 @@ Outcome configure(const Project& project, const std::string& build_dir, bool dry
   args.push_back("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON");
   args.insert(args.end(), extra_args.begin(), extra_args.end());
   Outcome out;
-  out.result = util::run(args, "", dry_run, verbose, 0);
+  out.result = util::run(args, "", dry_run, verbose, util::configure_timeout_seconds());
   std::string db = build_dir + "/compile_commands.json";
   if (out.result.ok() && util::is_file(db)) {
     DbSource s;

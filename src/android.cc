@@ -174,7 +174,7 @@ cmake::Outcome configure(const Recipe& recipe, bool dry_run, bool verbose) {
   }
   std::vector<std::string> command{"cmake", "-S", recipe.project.cmake_root, "-B", recipe.build_dir};
   command.insert(command.end(), recipe.args.begin(), recipe.args.end());
-  out.result = util::run(command, "", dry_run, verbose, 0);
+  out.result = util::run(command, "", dry_run, verbose, util::configure_timeout_seconds());
   std::string db = recipe.build_dir + "/compile_commands.json";
   if (out.result.ok() && util::is_file(db)) {
     DbSource s;
