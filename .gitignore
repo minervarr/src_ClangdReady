@@ -19,3 +19,8 @@ local.properties
 packaging/arch/pkg/
 packaging/arch/src/
 *.pkg.tar.zst
+
+# clangd-ready: compilation database links, cache and workspace config (never versioned)
+compile_commands.json
+.cache/
+.clangd
