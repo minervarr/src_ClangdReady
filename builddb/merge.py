@@ -110,17 +110,6 @@ def entry_score(entry: dict, source: DbSource) -> tuple[int, int, int, float]:
     return (depth, kind, config_rank(entry), source.mtime)
 
 
-def _common_prefix_length(left: Path, right: Path) -> int:
-    left_parts = left.parts
-    right_parts = right.parts
-    count = 0
-    for a, b in zip(left_parts, right_parts):
-        if a != b:
-            break
-        count += 1
-    return count
-
-
 def clone_entry(entry: dict, target: Path) -> dict:
     old_file = entry["file"]
     argv = list(entry.get("arguments") or _entry_argv(entry))
@@ -149,37 +138,64 @@ def clone_entry(entry: dict, target: Path) -> dict:
     return result
 
 
-def _nearest_donor(
-    target: Path,
-    chosen: dict[str, tuple[tuple[int, int, int, float], dict, DbSource]],
-    projects: Iterable[Project],
-) -> tuple[dict, DbSource] | None:
-    target_project = coverage.nearest_project(target, projects)
-    target_root = target_project.configure_root.resolve() if target_project else None
-    target_android = _is_android_path(target)
-    best: tuple[int, int, int, dict, DbSource] | None = None
-    for _score, entry, source in chosen.values():
+class _DonorIndex:
+    """Donor entries grouped by (android, project root); every path is resolved once, never in the search loop."""
+
+    def __init__(self, projects: Sequence[Project]) -> None:
+        self.projects = projects
+        self.buckets: dict[tuple[bool, tuple[str, ...] | None], list[tuple[tuple[str, ...], str, dict, DbSource]]] = {}
+
+    def _root_parts(self, path: Path) -> tuple[str, ...] | None:
+        project = coverage.nearest_project(path, self.projects)
+        return project.configure_root.resolve().parts if project else None
+
+    def add(self, entry: dict, source: DbSource) -> None:
         donor = Path(entry["file"])
-        donor_project = coverage.nearest_project(donor, projects)
-        donor_root = donor_project.configure_root.resolve() if donor_project else None
-        if target_android != _is_android_path(donor):
-            continue
-        if target_root is not None and donor_root is not None:
-            same = donor_root == target_root
-            nested = util.is_within(target_root, donor_root) or util.is_within(donor_root, target_root)
-            if not (same or nested):
+        key = (_is_android_path(donor), self._root_parts(donor))
+        self.buckets.setdefault(key, []).append((donor.parent.parts, donor.suffix.lower(), entry, source))
+
+    @staticmethod
+    def _best(donors, target_parent: tuple[str, ...], suffix: str):
+        best = None
+        best_key: tuple[int, int] | None = None
+        for parent, donor_suffix, entry, source in donors:
+            common = 0
+            for left, right in zip(target_parent, parent):
+                if left != right:
+                    break
+                common += 1
+            key = (1 if donor_suffix == suffix else 0, common)
+            if best_key is None or key > best_key:
+                best, best_key = (entry, source), key
+        return best, best_key
+
+    def find(self, target: Path) -> tuple[dict, DbSource] | None:
+        android = _is_android_path(target)
+        root = self._root_parts(target)
+        parent = target.parent.parts
+        suffix = target.suffix.lower()
+        if root is not None:
+            # A donor of the same project always beats any other (same_project is the first sort key).
+            donors = self.buckets.get((android, root))
+            if donors:
+                found, _key = self._best(donors, parent, suffix)
+                if found is not None:
+                    return found
+        best = None
+        best_key: tuple[int, int] | None = None
+        for (donor_android, donor_root), donors in self.buckets.items():
+            if donor_android != android:
                 continue
-        else:
-            same = 0
-        same_project = 1 if same else 0
-        same_suffix = 1 if donor.suffix.lower() == target.suffix.lower() else 0
-        prefix = _common_prefix_length(target.parent, donor.parent)
-        candidate = (same_project, same_suffix, prefix, entry, source)
-        if best is None or candidate[:3] > best[:3]:
-            best = candidate
-    if best is None:
-        return None
-    return best[3], best[4]
+            if root is not None and donor_root is not None:
+                if donor_root == root:
+                    continue
+                nested = donor_root[: len(root)] == root or root[: len(donor_root)] == donor_root
+                if not nested:
+                    continue
+            found, key = self._best(donors, parent, suffix)
+            if found is not None and (best_key is None or key > best_key):
+                best, best_key = found, key
+        return best
 
 
 def _is_android_path(path: Path) -> bool:
@@ -228,11 +244,14 @@ def merge(
     uncovered: list[str] = []
 
     if synthesize:
+        donors = _DonorIndex(projects)
+        for _score, entry, source in chosen.values():
+            donors.add(entry, source)
         for file in source_files:
             key = os.path.realpath(file)
             if key in covered_keys:
                 continue
-            donor = _nearest_donor(file, chosen, projects)
+            donor = donors.find(file)
             if donor is None:
                 uncovered.append(os.fspath(file))
                 continue
@@ -240,11 +259,13 @@ def merge(
             cloned = clone_entry(entry, file.resolve())
             score = entry_score(cloned, source)
             chosen[key] = (score, cloned, source)
+            donors.add(cloned, source)
             covered_keys.add(key)
             synthesized.append(os.fspath(file))
 
     total = len(source_files)
     stats = CoverageStats(total=total)
+    synthesized_set = set(synthesized)
     covered = 0
     syn = 0
     by_project: dict[str, int] = {}
@@ -254,7 +275,7 @@ def merge(
         name = project.name if project else "(workspace)"
         by_project[name] = by_project.get(name, 0) + 1
         if key in covered_keys:
-            if os.fspath(file) in synthesized:
+            if os.fspath(file) in synthesized_set:
                 syn += 1
             else:
                 covered += 1
