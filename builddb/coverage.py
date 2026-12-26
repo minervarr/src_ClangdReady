@@ -58,20 +58,39 @@ def iter_source_files(workspace: Path) -> Iterable[Path]:
                 yield path
 
 
+_ROOT_CACHE: dict[int, tuple[object, list[tuple[Path, int, Project]], dict[str, Project | None]]] = {}
+
+
+def _roots_for(projects: Iterable[Project]):
+    """Resolve every project root once per project list and memoize the answers per file."""
+    key = id(projects)
+    hit = _ROOT_CACHE.get(key)
+    if hit is not None and hit[0] is projects:
+        return hit
+    items = projects if isinstance(projects, (list, tuple)) else list(projects)
+    roots: list[tuple[Path, int, Project]] = []
+    for project in items:
+        for root in {project.root.resolve(), project.configure_root.resolve()}:
+            roots.append((root, len(root.parts), project))
+    entry = (projects if isinstance(projects, (list, tuple)) else items, roots, {})
+    if isinstance(projects, (list, tuple)):
+        _ROOT_CACHE[key] = entry
+    return entry
+
+
 def nearest_project(file: Path, projects: Iterable[Project]) -> Project | None:
+    _owner, roots, memo = _roots_for(projects)
+    cached = memo.get(str(file), memo)
+    if cached is not memo:
+        return cached
     resolved = file.resolve()
     best: Project | None = None
     best_depth = -1
-    for project in projects:
-        for root in {project.root.resolve(), project.configure_root.resolve()}:
-            try:
-                resolved.relative_to(root)
-            except ValueError:
-                continue
-            depth = len(root.parts)
-            if depth > best_depth:
-                best = project
-                best_depth = depth
+    for root, depth, project in roots:
+        if depth > best_depth and resolved.is_relative_to(root):
+            best = project
+            best_depth = depth
+    memo[str(file)] = best
     return best
 
 
