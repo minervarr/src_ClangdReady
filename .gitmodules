@@ -1,0 +1,3 @@
+[submodule "src_ArchiveEngine"]
+	path = src_ArchiveEngine
+	url = https://github.com/minervarr/src_ArchiveEngine.git
