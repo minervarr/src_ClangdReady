@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "clangd_ready/discovery.hh"
 
+#include <filesystem>
 #include <algorithm>
 #include <set>
 
@@ -154,12 +155,24 @@ std::vector<Project> discover_top_level(const std::string& workspace, bool inclu
     std::string cp = workspace + "/" + child;
     if (!util::is_dir(cp) || child[0] == '.') continue;
     if (!include_test && child == "test") continue;
-    if (!is_git_root(cp) || !has_cmake_entry(cp)) continue;
-    Project p;
-    p.root = cp;
-    p.kind = kTopLevel;
-    p.cmake_root = cp;
-    projects.push_back(std::move(p));
+    auto add = [&](const std::string& root) {
+      if (!is_git_root(root) || !has_cmake_entry(root)) return false;
+      Project p;
+      p.root = root;
+      p.kind = kTopLevel;
+      p.cmake_root = root;
+      projects.push_back(std::move(p));
+      return true;
+    };
+    if (add(cp)) continue;
+    // A project folder <Name>/ groups the sibling repos src_*, src_<platform>_* and test_*. The links it holds
+    // to repos of other project folders are skipped: those are found where they really live.
+    for (const auto& part : sorted_children(cp)) {
+      if (!util::starts_with(part, "src_") && !util::starts_with(part, "test_")) continue;
+      std::string pp = cp + "/" + part;
+      std::error_code ec;
+      if (util::is_dir(pp) && !std::filesystem::is_symlink(pp, ec)) add(pp);
+    }
   }
   return projects;
 }
